@@ -1,0 +1,36 @@
+MinimumCore:
+      Class: C0Pro
+      Microarchitecture: Rome
+      DependencyTracking: Basic
+      MemorySize: 512000
+      Precision: 64
+
+TraceVariables:
+    - File: "main.c"
+      LineNumber: 38
+      Expression: "outputVariables[0:4]"
+
+BenchmarkingVariables:
+    - VariableName: outputVariables[0]
+      VariableDescription: "v(N): Grand coalition utility"
+      OutputObject: Distribution
+      CommandLineArguments: -S 0
+    - VariableName: outputVariables[1]
+      VariableDescription: "v(S_med): Medium coalition utility"
+      OutputObject: Distribution
+      CommandLineArguments: -S 1
+    - VariableName: outputVariables[2]
+      VariableDescription: "v({}): Empty coalition utility"
+      OutputObject: Distribution
+      CommandLineArguments: -S 2
+    - VariableName: outputVariables[3]
+      VariableDescription: "v(N)-v(N\\{0}): Marginal contribution of source 0"
+      OutputObject: Distribution
+      CommandLineArguments: -S 3
+    - VariableName: outputVariables[4]
+      VariableDescription: "Shapley value of source 0"
+      OutputObject: Distribution
+      CommandLineArguments: -S 4
+
+BenchmarkingAllOutputs:
+    - CommandLineArguments: -S 5

@@ -1,0 +1,219 @@
+on:
+  workflow_dispatch:
+  pull_request:
+
+jobs:
+  check-signaloid-yaml:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+
+    - name: Clone project-laplace-end-to-end-tests
+      uses: actions/checkout@v6
+      with:
+        repository: signaloid/project-laplace-end-to-end-tests
+        path: ci/project-laplace-end-to-end-tests
+        token: ${{ secrets.CI_HELPER_PAT }}
+        ref: main
+        persist-credentials: false
+
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.10'
+
+    - name: Install pyyaml
+      run: pip install pyyaml==6.0.2
+
+    - name: Validate signaloid.yaml
+      run: python ci/project-laplace-end-to-end-tests/scripts/check-signaloid-yaml.py .
+
+  check-submodules:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Clean runner directory
+      run: |
+        ls -la ./
+        rm -rf ./* || true
+        rm -rf ./.??* || true
+        ls -la ./
+
+    # The repository itself is checked out with the default GITHUB_TOKEN.
+    # Its credentials are not persisted, so they are not sent to the
+    # submodule repositories, which the next step reaches with the PAT.
+    - name: Checkout repository
+      uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+
+    # GIT_CONFIG_* rewrites signaloid URLs to carry CI_HELPER_PAT for this
+    # step only. Nothing is written to git config, so the token does not
+    # outlive the job on the self-hosted runner.
+    - name: Check common and compat submodules up to date
+      env:
+        GIT_CONFIG_COUNT: 1
+        GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.CI_HELPER_PAT }}@github.com/signaloid/.insteadOf
+        GIT_CONFIG_VALUE_0: https://github.com/signaloid/
+      run: |
+        git submodule update --init --recursive
+        git clean -fdx
+        git submodule foreach --recursive git clean -fdx
+        git submodule foreach 'case "$sm_path" in submodules/common|submodules/compat) git fetch -fup origin "+refs/heads/*:refs/remotes/origin/*" ;; esac'
+        git submodule update --remote --init -- submodules/common submodules/compat
+        clean=$(git status --porcelain submodules/common submodules/compat)
+        if [ "${clean}" == "" ]
+        then
+          echo "Submodules common and compat are up to date."
+        else
+          echo "Submodules are not up to date:"
+          echo "${clean}"
+          exit 1
+        fi
+
+  compare-script-output:
+    runs-on: ubuntu-latest
+    needs: check-submodules
+    permissions:
+      contents: read
+
+    steps:
+    - name: Checkout the PR branch
+      uses: actions/checkout@v6
+      with:
+        ref: ${{ github.head_ref }}
+        persist-credentials: false
+
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.10'
+
+    - name: Install Dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install requests==2.32.3
+
+    - name: clone project-laplace-end-to-end-tests
+      uses: actions/checkout@v6
+      with:
+        repository: signaloid/project-laplace-end-to-end-tests
+        path: ci/project-laplace-end-to-end-tests
+        token: ${{ secrets.CI_HELPER_PAT }}
+        ref: main
+        persist-credentials: false
+
+    - name: Run script
+      run: |
+        python ci/project-laplace-end-to-end-tests/scripts/compare-outputs.py \
+          production \
+          ${{ secrets.PRODUCTION_API_KEY }} \
+          ${{ github.head_ref }} \
+          ${{ github.repository }} \
+          .github/compare-outputs-arg-sets.json \
+          | tee output.txt
+
+    - name: Compare Outputs
+      run: |
+        grep TEST output.txt
+        regexes=(
+            -e FAILED
+        )
+
+        if grep --word-regexp --ignore-case "${regexes[@]}" output.txt; then
+          echo "Output:"
+          cat output.txt
+          exit 1
+        fi
+
+    - name: Upload logs
+      uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: logs
+        path: |
+          output.txt
+
+  build-and-run-native-monte-carlo:
+    runs-on: ubuntu-latest
+    needs: check-submodules
+
+    strategy:
+      matrix:
+        M: [1, 100]
+        S: [0, 1, 2, 3, 4]
+        num-sources: [5, 8]
+        num-criteria: [3, 5]
+
+    steps:
+    # See check-submodules for why the checkout and the submodules are
+    # fetched with different credentials.
+    - name: Checkout code
+      uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+
+    - name: Checkout submodules
+      env:
+        GIT_CONFIG_COUNT: 1
+        GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.CI_HELPER_PAT }}@github.com/signaloid/.insteadOf
+        GIT_CONFIG_VALUE_0: https://github.com/signaloid/
+      run: |
+        git submodule update --init
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libgsl-dev libblas-dev gcc make
+
+    - name: Compile application natively
+      run: |
+        make local-build
+
+    - name: Run application
+      run: |
+        ./demo-native-mc \
+          -M ${{ matrix.M }} -S ${{ matrix.S }} \
+          --num-sources ${{ matrix.num-sources }} \
+          --num-criteria ${{ matrix.num-criteria }}
+
+  # Checks that the native Monte Carlo build compiles and runs on macOS. One
+  # job builds once and runs a short, representative set of the Linux runs.
+  build-and-run-native-monte-carlo-macos:
+    runs-on: macos-latest
+    needs: check-submodules
+
+    steps:
+    # See check-submodules for why the checkout and the submodules are
+    # fetched with different credentials.
+    - name: Checkout code
+      uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+
+    - name: Checkout submodules
+      env:
+        GIT_CONFIG_COUNT: 1
+        GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.CI_HELPER_PAT }}@github.com/signaloid/.insteadOf
+        GIT_CONFIG_VALUE_0: https://github.com/signaloid/
+      run: |
+        git submodule update --init
+
+    - name: Install dependencies
+      run: |
+        brew install gsl
+
+    - name: Compile application natively
+      run: |
+        make local-build
+
+    - name: Run application
+      run: |
+        set -e
+        for M in 1 10; do
+          for S in 0 1 2 3 4; do
+            ./demo-native-mc -M "${M}" -S "${S}" --num-sources 8 --num-criteria 5
+          done
+        done
